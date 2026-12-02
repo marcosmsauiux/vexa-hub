@@ -95,6 +95,18 @@ Two properties follow from this:
   stored as `{ proposed, final, edited_at }`, which keeps the audit trail honest
   about what the system suggested versus what a human decided.
 
+### How this is tested
+
+The flow is covered against a fake Gateway served over real HTTP, not a stubbed
+module, so the WordPress client runs for real: the key header, the per request
+cache busting, the timeout and the error mapping are all exercised. The fake
+keeps field state in memory, which is what makes divergence testable: a write
+that stores a different value is exactly the case the purge would make public.
+
+The assertions that matter are negative ones. Applying must leave the purge
+count at zero. A diverging read back must leave it at zero as well, and must
+have asked for a rollback. Only the second approval may purge, exactly once.
+
 ### Single stage changes
 
 Media and taxonomy change sets skip the double review and go straight to

@@ -174,15 +174,24 @@ public/
   sw.js                service worker
 docs/                  architecture, security, deployment, Slack setup
 deploy/                nginx and systemd examples
-tests/                 unit tests
+tests/
+  helpers/gateway.mjs  fake WordPress Gateway, which also documents the contract
+  helpers/app.mjs      boots the real app with throwaway secrets and database
 ```
 
 ## Tests and CI
 
 ```bash
-npm test        # 38 tests
+npm test        # 60 tests
 npm run check   # syntax check
 ```
+
+The Change Set tests run against a fake Gateway over real HTTP rather than a
+stubbed module. That exercises the WordPress client for real, including the key
+header, the per request cache busting and the error mapping, and it lets a test
+assert what did **not** happen, which is where the safety of this flow lives.
+The fake also documents the Gateway contract, since the WordPress plugin is not
+part of this repository.
 
 Every push runs the tests on Node 20, 22 and 24, plus a job that fails the build
 if a secret or database file ever becomes tracked, or if a credential shaped
@@ -199,9 +208,11 @@ would want to know before reading the code.
   Sets and demands have not been split yet. What has moved out is the
   composition (`app.js`), the process start-up (`bootstrap.js`), the
   classification heuristics (`services/`), and six route groups.
-- Test coverage is the classification layer and the authentication surface: 38
-  tests, 13 of which drive real HTTP routes. The Change Set state machine has no
-  tests yet, and it is the part that most deserves them.
+- 60 tests, 35 of which drive real HTTP routes. The Change Set state machine is
+  covered against a fake WordPress Gateway that speaks the real contract,
+  including the property the whole protocol exists for: the cache is never
+  purged before the second approval, and the purge is refused outright when the
+  read back diverged.
 - The seeded operators, destinations and seasons are generic examples. A real
   deployment configures its own through the admin interface, and no catalogue
   data from the deployment this was built for is in the repository.
