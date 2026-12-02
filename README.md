@@ -169,6 +169,7 @@ src/
   services/
     demand-text.js         normalisation, tokenisation, Jaccard similarity
     demand-classifier.js   request type, season, operation ranking
+    slack-list-export.js   reads the unstable shape of a Slack List export
 public/
   vexa/                the current interface
   sw.js                service worker
@@ -182,7 +183,7 @@ tests/
 ## Tests and CI
 
 ```bash
-npm test        # 60 tests
+npm test        # 84 tests
 npm run check   # syntax check
 ```
 
@@ -204,11 +205,13 @@ This is production software, not a demo: it ran the catalogue operations of thre
 live sites. It is also mid refactor in the open, and the list below is what I
 would want to know before reading the code.
 
-- `routes/operations.js` is still 2,110 lines: Slack, WordPress, Change
-  Sets and demands have not been split yet. What has moved out is the
-  composition (`app.js`), the process start-up (`bootstrap.js`), the
-  classification heuristics (`services/`), and six route groups.
-- 60 tests, 35 of which drive real HTTP routes. The Change Set state machine is
+- `routes/operations.js` is still 1,910 lines, down from 2,162. What has moved
+  out so far: the composition (`app.js`), the process start-up
+  (`bootstrap.js`), six route groups, the classification heuristics and the
+  Slack List export parser (`services/`). What remains is the part that shares
+  state: the Slack ingestion, the WordPress calls, the Change Set machine and
+  the demand pipeline. Those come out behind the tests that now cover them.
+- 84 tests, 35 of which drive real HTTP routes. The Change Set state machine is
   covered against a fake WordPress Gateway that speaks the real contract,
   including the property the whole protocol exists for: the cache is never
   purged before the second approval, and the purge is refused outright when the

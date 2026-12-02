@@ -10,6 +10,24 @@ import { encryptSecret } from '../secret-store.js';
 import { sendPushToAll } from '../web-push.js';
 import { DEMAND_STOPWORDS, decodeHtmlText, normalizeDemandText, demandTokens, tokenSimilarity } from '../services/demand-text.js';
 import { classifyDemandType, inferSeason, scoreScopeCandidates } from '../services/demand-classifier.js';
+import {
+  normalizeRecordAlias,
+  recordAliasesFromObject,
+  objectRecordId,
+  richTextPlain,
+  exportedMessageText,
+  exportedMessageUser,
+  exportedMessageRequester,
+  exportedMessageTs,
+  isConversationPath,
+  looksLikeExportedMessage,
+  collectExportedThreadMessages,
+  exportNodeTitle,
+  summarizeListExportShape,
+  indexListExportThreads,
+  matchListConversation,
+  cleanSlackConversationMessages,
+} from '../services/slack-list-export.js';
 
 /**
  * Rotas de operação: Slack, WordPress, Change Sets e demandas.
@@ -198,16 +216,6 @@ async function saveSlackThreadMessages(demandId,channelId,rootTs,messages,mentio
   }
 }
 
-function richTextPlain(node){
-  if(node===null||node===undefined)return '';
-  if(typeof node==='string')return node;
-  if(Array.isArray(node))return node.map(richTextPlain).filter(Boolean).join('\n');
-  if(typeof node!=='object')return String(node);
-  if(typeof node.text==='string')return node.text;
-  if(typeof node.url==='string'&&node.type==='link')return node.url;
-  if(Array.isArray(node.elements))return node.elements.map(richTextPlain).filter(Boolean).join(node.type==='rich_text_section'?'':'\n');
-  return '';
-}
 function extractSlackListRefs(messages){
   const refs=[]; const seen=new Set();
   const add=(listId,recordId)=>{
@@ -429,218 +437,10 @@ async function fetchListConversationFromMessageRefs(context,warnings){
   return {messages:best?.count>1?best.messages:[],debug:{message_refs:refs.length,checked,candidates:candidates.slice(0,8).map(x=>({channel_id:x.channel_id,root_ts:x.root_ts,count:x.count,source:x.source}))}};
 }
 function delay(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
-function normalizeRecordAlias(v){return String(v||'').trim().toLowerCase();}
-function recordAliasesFromObject(node){
-  if(!node||typeof node!=='object'||Array.isArray(node))return [];
-  const out=[]; const add=v=>{const s=String(v||'').trim();if(s&&!out.includes(s))out.push(s);};
-  const addFromIdentityObject=obj=>{
-    if(!obj||typeof obj!=='object'||Array.isArray(obj))return;
-    for(const kk of ['id','record_id','row_id','item_id','list_item_id','parent_record_id','parent_item_id']){
-      const vv=obj?.[kk];
-      if((typeof vv==='string'||typeof vv==='number')&&String(vv).trim())add(vv);
-    }
-  };
-  for(const [k,v] of Object.entries(node)){
-    const key=String(k||'').toLowerCase();
-    // Alguns exports hierárquicos usam o próprio Rec... como chave do objeto.
-    if(/^rec[a-z0-9_-]+$/i.test(String(k||'').trim()))add(k);
-    if(['record_id','row_id','item_id','list_item_id','parent_record_id','parent_item_id','recordid','rowid','itemid'].includes(key)){
-      if(typeof v==='string'||typeof v==='number')add(v);
-      else addFromIdentityObject(v);
-    }
-    if(key==='id'&&(typeof v==='string'||typeof v==='number')){
-      const sv=String(v||'').trim(); if(/^rec[a-z0-9_-]+$/i.test(sv))add(sv);
-    }
-    // O export pode vir como { record:{id:'Rec...'}, thread:{...} }.
-    // Nesse caso o alias precisa ser elevado ao nó pai para também alcançar o irmão `thread`.
-    if(['record','row','item','list_record','list_item','parent_record','parent_item'].includes(key))addFromIdentityObject(v);
-    if(typeof v==='string'&&/^rec[a-z0-9_-]+$/i.test(v.trim()))add(v);
-  }
-  return out;
-}
-function objectRecordId(node){return recordAliasesFromObject(node)[0]||'';}
-function exportedMessageText(node){
-  if(!node||typeof node!=='object')return '';
-  if(typeof node.text==='string'&&node.text.trim())return node.text.trim();
-  for(const k of ['message','body','content','plain_text','formatted_text']){
-    const v=node[k];
-    if(typeof v==='string'&&v.trim())return v.trim();
-    if(v&&typeof v==='object'){const t=richTextPlain(v).trim();if(t)return t;}
-  }
-  if(node.blocks){const t=richTextPlain(node.blocks).trim();if(t)return t;}
-  if(node.rich_text){const t=richTextPlain(node.rich_text).trim();if(t)return t;}
-  return '';
-}
-function exportedMessageUser(node){
-  for(const k of ['user','user_id','author_id','sender_id','created_by','updated_by','creator_id']){
-    const raw=node?.[k];
-    if(raw&&typeof raw==='object'){
-      for(const kk of ['id','user_id']){const v=String(raw?.[kk]||'');if(/^[UW][A-Z0-9]+$/i.test(v))return v;}
-    }
-    const v=String(raw||''); if(/^[UW][A-Z0-9]+$/i.test(v))return v;
-  }
-  for(const k of ['author','sender','creator']){
-    const raw=node?.[k]; if(raw&&typeof raw==='object')for(const kk of ['id','user_id']){const v=String(raw?.[kk]||'');if(/^[UW][A-Z0-9]+$/i.test(v))return v;}
-  }
-  return '';
-}
-function exportedMessageRequester(node){
-  for(const raw of [node?.user,node?.author,node?.sender,node?.creator]){
-    if(!raw||typeof raw!=='object')continue;
-    const name=String(raw.display_name||raw.real_name||raw.name||raw.username||'').trim(); if(name)return name;
-  }
-  return String(node?.user_name||node?.author_name||node?.sender_name||node?.creator_name||'').trim();
-}
-function exportedMessageTs(node,index=0){
-  for(const k of ['ts','message_ts','timestamp','created_timestamp','date_created','created_at','time_created','updated_at']){
-    const raw=node?.[k]; if(raw===undefined||raw===null||raw==='')continue;
-    if(typeof raw==='number')return String(raw>1e12?raw/1000:raw);
-    const v=String(raw); if(/^\d+(?:\.\d+)?$/.test(v))return v;
-    const parsed=Date.parse(v); if(Number.isFinite(parsed))return String(parsed/1000);
-  }
-  return String(1+index/1000);
-}
-function isConversationPath(path=''){return /(^|\.|\[|_)(thread|conversation|comment|comments|reply|replies|message|messages|discussion|responses?)(\.|\[|_|$)/i.test(String(path||''));}
-function looksLikeExportedMessage(node,path=''){
-  if(!node||typeof node!=='object'||Array.isArray(node))return false;
-  const text=exportedMessageText(node); if(!text)return false;
-  if(isConversationPath(path))return true;
-  if(exportedMessageUser(node))return true;
-  return ['ts','message_ts','timestamp','created_at','date_created'].some(k=>node[k]!==undefined);
-}
-function collectExportedThreadMessages(recordNode){
-  if(!recordNode||typeof recordNode!=='object')return [];
-  const candidates=[]; const seenNodes=new Set();
-  const contentKeys=new Set(['text','message','body','content','plain_text','formatted_text','blocks','rich_text','elements','attachments']);
-  const visit=(node,path='',insideConversation=false)=>{
-    if(!node||typeof node!=='object'||seenNodes.has(node))return;
-    seenNodes.add(node);
-    if(Array.isArray(node)){node.forEach((x,i)=>visit(x,`${path}[${i}]`,insideConversation||isConversationPath(path)));return;}
-    const nowConversation=insideConversation||isConversationPath(path);
-    const isMessage=looksLikeExportedMessage(node,path)&&(nowConversation||exportedMessageUser(node));
-    if(isMessage)candidates.push({node,text:exportedMessageText(node),user:exportedMessageUser(node),path});
-    for(const [k,v] of Object.entries(node)){
-      // Quando o objeto atual já é uma mensagem completa, não reinterpretamos
-      // seus blocos internos de texto como novas mensagens. Ainda percorremos
-      // replies/comments/thread, pois podem conter mensagens filhas legítimas.
-      if(isMessage&&contentKeys.has(String(k).toLowerCase()))continue;
-      visit(v,path?`${path}.${k}`:k,nowConversation||isConversationPath(k));
-    }
-  };
-  for(const k of ['thread','threads','conversation','conversations','comments','replies','messages','message_thread','conversation_thread','discussion','responses']){
-    if(recordNode[k])visit(recordNode[k],k,true);
-  }
-  if(!candidates.length){
-    for(const [k,v] of Object.entries(recordNode))if(isConversationPath(k))visit(v,k,true);
-  }
-  const out=[],seen=new Set();
-  for(let i=0;i<candidates.length;i++){
-    const c=candidates[i],n=c.node;
-    const ts=exportedMessageTs(n,i),key=`${c.user}|${ts}|${c.text}`;
-    if(seen.has(key))continue; seen.add(key);
-    out.push({ts,user:c.user,text:c.text,_requester:exportedMessageRequester(n),_list_export:true});
-  }
-  return out.sort((a,b)=>Number(a.ts)-Number(b.ts));
-}
 function normalizeConversationText(value){
   return normalizeDemandText(slackPlainText(value,'')).replace(/\s+/g,' ').trim();
 }
-function cleanSlackConversationMessages(messages){
-  const rows=(messages||[]).filter(m=>m&&String(m.text||'').trim()).map((m,i)=>({m,i,norm:normalizeConversationText(m.text),identified:Boolean(String(m.user||'').trim()||String(m._requester||'').trim())}));
-  const exact=new Map();
-  for(const row of rows){
-    if(!row.norm)continue;
-    const prev=exact.get(row.norm);
-    if(!prev||(!prev.identified&&row.identified))exact.set(row.norm,row);
-  }
-  let kept=[...exact.values()];
-  const identified=kept.filter(x=>x.identified&&x.norm.length>=5);
-  kept=kept.filter(row=>{
-    if(row.identified||row.norm.length<5)return true;
-    return !identified.some(good=>good.norm===row.norm||good.norm.includes(row.norm)||row.norm.includes(good.norm));
-  });
-  return kept.sort((a,b)=>Number(a.m.ts||0)-Number(b.m.ts||0)||a.i-b.i).map(x=>x.m);
-}
 
-function exportNodeTitle(node){
-  if(!node||typeof node!=='object'||Array.isArray(node))return '';
-  for(const k of ['primary_title','title','name','label']){const v=node[k];if(typeof v==='string'&&v.trim())return v.trim();}
-  for(const k of ['record','row','item','list_record','list_item']){
-    const child=node[k];
-    if(child&&typeof child==='object'&&!Array.isArray(child)){
-      for(const kk of ['primary_title','title','name','label']){const v=child[kk];if(typeof v==='string'&&v.trim())return v.trim();}
-      const childFields=child.fields||child.cells||child.values;
-      if(Array.isArray(childFields)){
-        for(const f of childFields){const t=exportedMessageText(f);if(t&&t.length<220)return t;}
-      }else if(childFields&&typeof childFields==='object'){
-        for(const v of Object.values(childFields)){if(typeof v==='string'&&v.trim()&&v.trim().length<220)return v.trim();}
-      }
-    }
-  }
-  const fields=node.fields||node.cells||node.values;
-  if(Array.isArray(fields)){
-    for(const f of fields){const t=exportedMessageText(f);if(t&&t.length<220)return t;}
-  }else if(fields&&typeof fields==='object'){
-    for(const v of Object.values(fields)){if(typeof v==='string'&&v.trim()&&v.trim().length<220)return v.trim();}
-  }
-  return '';
-}
-function summarizeListExportShape(payload){
-  const rootKeys=payload&&typeof payload==='object'&&!Array.isArray(payload)?Object.keys(payload).slice(0,30):[];
-  const conversationPaths=[]; const recKeys=[]; const seen=new Set();
-  const walk=(node,path='',depth=0)=>{
-    if(depth>8||!node||typeof node!=='object'||seen.has(node))return;
-    seen.add(node);
-    if(Array.isArray(node)){node.slice(0,50).forEach((x,i)=>walk(x,`${path}[${i}]`,depth+1));return;}
-    for(const [k,v] of Object.entries(node)){
-      const next=path?`${path}.${k}`:k;
-      if(/^rec[a-z0-9_-]+$/i.test(String(k))&&recKeys.length<20)recKeys.push(String(k));
-      if(isConversationPath(k)&&conversationPaths.length<30){
-        const kind=Array.isArray(v)?`array(${v.length})`:v&&typeof v==='object'?'object':typeof v;
-        conversationPaths.push(`${next}:${kind}`);
-      }
-      walk(v,next,depth+1);
-    }
-  };
-  walk(payload);
-  return {root_keys:rootKeys,conversation_paths:[...new Set(conversationPaths)],record_keys:[...new Set(recKeys)]};
-}
-function indexListExportThreads(payload){
-  const byId=new Map(),entries=[],seen=new Set();
-  const add=(aliases,msgs,title='')=>{
-    if(!msgs?.length)return;
-    const cleanAliases=[...new Set((aliases||[]).map(String).map(x=>x.trim()).filter(Boolean))];
-    const sig=msgs.map(x=>`${x.user}|${x.ts}|${x.text}`).join('||');
-    let entry=entries.find(x=>x.sig===sig);
-    if(!entry){entry={aliases:new Set(),messages:msgs,title:String(title||''),sig};entries.push(entry);}
-    for(const alias of cleanAliases){entry.aliases.add(alias);byId.set(normalizeRecordAlias(alias),msgs);}
-  };
-  const walk=(node,ancestorAliases=[],ancestorTitle='')=>{
-    if(!node||typeof node!=='object'||seen.has(node))return;
-    seen.add(node);
-    if(Array.isArray(node)){node.forEach(x=>walk(x,ancestorAliases,ancestorTitle));return;}
-    const local=recordAliasesFromObject(node),aliases=[...new Set([...ancestorAliases,...local])];
-    const title=exportNodeTitle(node)||ancestorTitle;
-    const msgs=collectExportedThreadMessages(node);
-    if(msgs.length)add(aliases,msgs,title);
-    for(const value of Object.values(node))walk(value,aliases,title);
-  };
-  walk(payload,[], '');
-  return {byId,entries,debug:summarizeListExportShape(payload)};
-}
-function matchListConversation(index,recordId,primaryTitle=''){
-  if(!index)return [];
-  const exact=index.byId?.get(normalizeRecordAlias(recordId)); if(exact?.length)return exact;
-  const wanted=normalizeDemandText(primaryTitle||'');
-  if(wanted&&index.entries?.length){
-    const matches=index.entries.filter(e=>{
-      const title=normalizeDemandText(e.title||'');
-      return title&&(title===wanted||title.includes(wanted)||wanted.includes(title));
-    });
-    if(matches.length===1)return matches[0].messages||[];
-  }
-  return [];
-}
 async function loadListThreadIndex(listId,cache,warnings){
   if(!listId)return {byId:new Map(),entries:[],debug:{root_keys:[],conversation_paths:[],record_keys:[]}};
   if(cache.has(listId))return cache.get(listId);
@@ -740,7 +540,7 @@ async function syncSlackDemands(){
           if(!warnings.includes(msg))warnings.push(msg);
         }
       }
-      listConversation=cleanSlackConversationMessages(listConversation);
+      listConversation=cleanSlackConversationMessages(listConversation,normalizeConversationText);
       if(listContext?.raw?._conversation_debug)listContext.raw._conversation_debug.matched_messages=Number(listConversation.length||0);
       const allTs=[...thread,...listConversation].map(m=>Number(m?.ts||0)).filter(Number.isFinite);
       const latestTs=String(allTs.length?Math.max(...allTs):Number(rootTs||0));
