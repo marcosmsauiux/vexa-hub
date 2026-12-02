@@ -7,11 +7,9 @@ import { all, one, run, getConfig, setConfig } from '../db.js';
 import { wpGet, wpPost, wpUpload, getWpConfigSafe, listWpConfigsSafe, hasWpConnection, wpPostType } from '../wp-client.js';
 import { slackAuthTest, slackHistory, slackReplies, slackUserInfo, slackListItemInfo, slackListDownloadStart, slackListDownloadGet, slackDownloadJson, getSlackConfigSafe } from '../slack-client.js';
 import { encryptSecret } from '../secret-store.js';
-import { getVapidPublicKey, savePushSubscription, removePushSubscription, pushSubscriptionCount, sendPushToAll } from '../web-push.js';
+import { sendPushToAll } from '../web-push.js';
 import { DEMAND_STOPWORDS, decodeHtmlText, normalizeDemandText, demandTokens, tokenSimilarity } from '../services/demand-text.js';
 import { classifyDemandType, inferSeason, scoreScopeCandidates } from '../services/demand-classifier.js';
-
-
 
 /**
  * Rotas de operação: Slack, WordPress, Change Sets e demandas.
@@ -30,20 +28,6 @@ function stagedPath(name){ const safe=path.basename(String(name||'')); return pa
 function removeFile(file){ try{ if(file && fs.existsSync(file)) fs.unlinkSync(file); }catch{} }
 function attachmentId(v){ const n=Number.parseInt(String(v??'0'),10); return Number.isInteger(n)&&n>0?n:0; }
 function mediaLabel(m){ if(!m)return 'Sem imagem'; return `#${m.id||''} ${m.filename||m.title||''}`.trim(); }
-
-
-
-router.get('/api/dashboard', (_req, res) => {
-  const stats = one(`SELECT SUM(CASE WHEN status='new' THEN 1 ELSE 0 END) AS new_demands,
-    SUM(CASE WHEN status IN ('confirm_scope','confirm','review','waiting_wp') THEN 1 ELSE 0 END) AS in_review, COUNT(*) AS total_demands FROM demands`) || {};
-  res.json({ ...stats, companies:one('SELECT COUNT(*) AS total FROM companies WHERE active=1')?.total||0, destinations:one('SELECT COUNT(*) AS total FROM destinations WHERE active=1')?.total||0 });
-});
-router.get('/api/structure', (_req,res) => res.json({
-  companies:all('SELECT code,name FROM companies WHERE active=1 ORDER BY name'),
-  destinations:all('SELECT code,company_code,name FROM destinations WHERE active=1 ORDER BY name'),
-  seasons:all('SELECT destination_code,code,name,enabled FROM seasons ORDER BY destination_code,name')
-}));
-
 
 function parseSlackChannels(){
   const raw=getConfig('slack_channels_json','[]');
@@ -835,7 +819,6 @@ async function notifyImportedDemands(items=[]){
 }
 router.post('/api/slack/sync',async(_req,res,next)=>{try{const result=await syncSlackDemands();await notifyImportedDemands(result.imported);res.json(result);}catch(e){next(e);}});
 
-
 function parseAllowedPostIds(value){
   const raw=Array.isArray(value)?value:String(value||'').split(',');
   return [...new Set(raw.map(x=>Number.parseInt(String(x).trim(),10)).filter(x=>Number.isInteger(x)&&x>0))].sort((a,b)=>a-b);
@@ -1121,7 +1104,6 @@ function creationSummary(payload){
   return {scalar_fields:scalarFields,repeater_items:repeaterItems,temporada:normalizeSlugs(payload.taxonomies?.temporada||[]),categoria:normalizeSlugs(payload.taxonomies?.['categoria-tour']||[])};
 }
 
-
 router.post('/api/wordpress/tour-creation/preview', async (req,res,next)=>{
   try{
     const companyCode=requestCompany(req);
@@ -1270,7 +1252,6 @@ router.post('/api/wordpress/tour/:id/changeset/preview', async (req,res,next)=>{
     res.status(201).json({ok:true,changeset_id:csId,post:{id,title:tour.title,post_type:tour.post_type},before,changes,status:'preview'});
   }catch(e){next(e);}
 });
-
 
 router.post('/api/wordpress/changeset/:id/preview/merge', async (req,res,next)=>{
   try{
@@ -1550,7 +1531,6 @@ router.post('/api/wordpress/changeset/:id/rollback', async (req,res,next)=>{
   }catch(e){next(e);}
 });
 router.get('/api/wordpress/changesets',(req,res)=>{const company=requestCompany(req);const base='SELECT id,company_code,destination_code,season_code,post_id,post_type,post_title,status,changes_json,before_json,proposed_json,source_json,edit_json,after_json,error_text,created_at,review1_at,review2_at,applied_at,rolled_back_at,demand_id FROM change_sets';const items=company?all(base+' WHERE company_code=? ORDER BY id DESC LIMIT 50',[company]):all(base+' ORDER BY id DESC LIMIT 50');res.json({items});});
-
 
 function normalizeFormatInput(value){
   return decodeHtmlText(String(value??'')).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[–—]/g,'-').replace(/\s+/g,' ').trim().slice(0,240);
@@ -2101,31 +2081,6 @@ router.post('/api/demands/:id/proposal/preview',async(req,res,next)=>{try{
   res.status(201).json({ok:true,demand_id:demandId,changeset_id:csId,post:{id:postId,title:decodeHtmlText(tour.title),post_type:tour.post_type},before,changes,proposed:changes,sources,edits:{},status:'preview',review1_at:null,review2_at:null,targets:demandTargets(demandId)});
 }catch(e){next(e);}});
 router.post('/api/demands/:id/reopen',(req,res)=>{const id=Number(req.params.id),d=one('SELECT id FROM demands WHERE id=?',[id]);if(!d)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});run('UPDATE demands SET status=?,resolved_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?',['review',id]);res.json({ok:true,id,status:'review'});});
-router.get('/api/push/status',(req,res)=>res.json({ok:true,configured:true,public_key:getVapidPublicKey(),subscriptions:pushSubscriptionCount(req.auth?.user_id||'admin')}));
-router.post('/api/push/subscribe',(req,res)=>{
-  try{const result=savePushSubscription(req.auth?.user_id||'admin',req.body?.subscription,req.body?.device_label||req.headers['user-agent']||'');res.json({...result,subscriptions:pushSubscriptionCount(req.auth?.user_id||'admin')});}
-  catch(e){res.status(400).json({ok:false,message:e.message});}
-});
-router.post('/api/push/unsubscribe',(req,res)=>{const endpoint=String(req.body?.endpoint||'');if(!endpoint)return res.status(400).json({ok:false,message:'Endpoint Push ausente.'});res.json({...removePushSubscription(endpoint),subscriptions:pushSubscriptionCount(req.auth?.user_id||'admin')});});
-router.post('/api/push/test',async(req,res,next)=>{try{const results=await sendPushToAll({title:'VEXA HUB',body:'Notificações ativadas neste aparelho.',tag:'vexa-push-test',data:{url:'/'}},req.auth?.user_id||'admin');res.json({ok:true,results});}catch(e){next(e);}});
-
-router.get('/api/memory/scopes',(_req,res)=>res.json({items:all(`SELECT s.*,d.name AS destination_name,c.name AS company_name FROM scope_match_memory s LEFT JOIN destinations d ON d.code=s.destination_code LEFT JOIN companies c ON c.code=s.company_code ORDER BY s.confirmations DESC,s.last_confirmed_at DESC LIMIT 300`)}));
-router.delete('/api/memory/scopes/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM scope_match_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória de operação não encontrada.'});run('DELETE FROM scope_match_memory WHERE id=?',[id]);res.json({ok:true,id});});
-router.get('/api/memory/tours',(req,res)=>{
-  const company=String(req.query.company_code||''),destination=String(req.query.destination_code||''); let sql='SELECT * FROM tour_match_memory',params=[],where=[];
-  if(company){where.push('company_code=?');params.push(company);} if(destination){where.push('destination_code=?');params.push(destination);} if(where.length)sql+=' WHERE '+where.join(' AND ');
-  sql+=' ORDER BY confirmations DESC,last_confirmed_at DESC LIMIT 300'; res.json({items:all(sql,params)});
-});
-router.delete('/api/memory/tours/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM tour_match_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória não encontrada.'});run('DELETE FROM tour_match_memory WHERE id=?',[id]);res.json({ok:true,id});});
-router.get('/api/memory/formats',(req,res)=>{
-  const company=String(req.query.company_code||''),destination=String(req.query.destination_code||''); let sql='SELECT * FROM format_memory',params=[],where=[];
-  if(company){where.push('company_code=?');params.push(company);} if(destination){where.push('destination_code=?');params.push(destination);} if(where.length)sql+=' WHERE '+where.join(' AND ');
-  sql+=' ORDER BY confirmations DESC,last_confirmed_at DESC LIMIT 300'; res.json({items:all(sql,params)});
-});
-router.delete('/api/memory/formats/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM format_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória de formatação não encontrada.'});run('DELETE FROM format_memory WHERE id=?',[id]);res.json({ok:true,id});});
-router.get('/api/audits',(_req,res)=>res.json({items:all('SELECT * FROM audit_runs ORDER BY id DESC')}));
-router.post('/api/audits',(req,res)=>{const url=String(req.body?.portfolio_url||'').trim();if(!/^https?:\/\//i.test(url))return res.status(400).json({ok:false,message:'Informe um link público válido.'});const id=run('INSERT INTO audit_runs(company_code,destination_code,season_code,portfolio_url,status) VALUES (?,?,?,?,?)',[req.body?.company_code||null,req.body?.destination_code||null,req.body?.season_code||null,url,'registered']);res.status(201).json({ok:true,id,status:'registered',note:'O link é registrado para auditoria. A leitura automática do conteúdo externo entra numa fase seguinte.'});});
-
 
 let backgroundSlackRunning=false;
 async function backgroundSlackTick(){

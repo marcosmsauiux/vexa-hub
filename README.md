@@ -149,7 +149,17 @@ to answer, and opens the browser.
 
 ```
 src/
-  server.js            HTTP routes and the Change Set state machine
+  main.js              entry point: environment, bootstrap, listen
+  app.js               composition root: middleware order and router mounting
+  bootstrap.js         opens the database, asserts configuration, migrates secrets
+  routes/
+    health.js          the health check, outside the session gate
+    auth.js            login, session state, logout
+    overview.js        dashboard numbers and the configured structure
+    operations.js      Slack, WordPress, Change Sets and demands (being split)
+    push.js            Web Push subscriptions
+    memory.js          the learned memory, including undo
+    audits.js          portfolio audit records
   db.js                schema, migrations and query helpers
   security.js          sessions, CSRF, rate limiting, headers
   secret-store.js      AES-256-GCM envelope for stored credentials
@@ -185,9 +195,10 @@ This is production software, not a demo: it ran the catalogue operations of thre
 live sites. It is also mid refactor in the open, and the list below is what I
 would want to know before reading the code.
 
-- `server.js` is still 2,111 lines and is being split into routers by domain.
-  Two things have already moved out: the classification heuristics to
-  `src/services/`, and the process start-up to `src/bootstrap.js`.
+- `routes/operations.js` is still 2,110 lines: Slack, WordPress, Change
+  Sets and demands have not been split yet. What has moved out is the
+  composition (`app.js`), the process start-up (`bootstrap.js`), the
+  classification heuristics (`services/`), and six route groups.
 - Test coverage is the classification layer and the authentication surface: 38
   tests, 13 of which drive real HTTP routes. The Change Set state machine has no
   tests yet, and it is the part that most deserves them.

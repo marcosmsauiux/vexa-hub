@@ -18,7 +18,11 @@ import { fileURLToPath } from 'node:url';
 import { securityHeaders, originGuard, authMiddleware, csrfMiddleware } from './security.js';
 import healthRouter from './routes/health.js';
 import { loginRouter, sessionRouter } from './routes/auth.js';
+import overviewRouter from './routes/overview.js';
 import operationsRouter from './routes/operations.js';
+import pushRouter from './routes/push.js';
+import memoryRouter from './routes/memory.js';
+import auditsRouter from './routes/audits.js';
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public');
 
@@ -55,7 +59,11 @@ export function createApp() {
   app.use('/api', csrfMiddleware);
 
   app.use(sessionRouter);
+  app.use(overviewRouter);
   app.use(operationsRouter);
+  app.use(pushRouter);
+  app.use(memoryRouter);
+  app.use(auditsRouter);
 
   // Um caminho /api desconhecido responde JSON, nunca o HTML da aplicação.
   app.use('/api', (_req, res) => res.status(404).json({ ok: false, message: 'Endpoint não encontrado.' }));
