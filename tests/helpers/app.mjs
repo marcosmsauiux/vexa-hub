@@ -52,7 +52,8 @@ export async function startTestApp() {
   const { bootstrap } = await import('../../src/bootstrap.js');
   await bootstrap();
 
-  const { app } = await import('../../src/server.js');
+  const { createApp } = await import('../../src/app.js');
+  const app = createApp();
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
 

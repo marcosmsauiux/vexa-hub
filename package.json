@@ -11,7 +11,7 @@
     "dev": "node --watch src/main.js",
     "start": "node src/main.js",
     "test": "node --test",
-    "check": "node --check src/main.js && node --check src/bootstrap.js && node --check src/server.js && node --check src/db.js && node --check src/wp-client.js && node --check src/slack-client.js && node --check src/runtime-env.js && node --check src/secret-store.js && node --check src/security.js && node --check src/web-push.js && node --check public/vexa/vexa.js && node --check public/vexa/vexa-api.js && node --check public/sw.js && node --check scripts/setup-local.mjs && node --check src/services/demand-text.js && node --check src/services/demand-classifier.js",
+    "check": "node --check src/main.js && node --check src/bootstrap.js && node --check src/app.js && node --check src/routes/operations.js && node --check src/routes/health.js && node --check src/routes/auth.js && node --check src/db.js && node --check src/wp-client.js && node --check src/slack-client.js && node --check src/runtime-env.js && node --check src/secret-store.js && node --check src/security.js && node --check src/web-push.js && node --check public/vexa/vexa.js && node --check public/vexa/vexa-api.js && node --check public/sw.js && node --check scripts/setup-local.mjs && node --check src/services/demand-text.js && node --check src/services/demand-classifier.js",
     "setup:local": "node scripts/setup-local.mjs"
   },
   "dependencies": {

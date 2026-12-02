@@ -1,24 +1,27 @@
-import './runtime-env.js';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { all, one, run, getConfig, setConfig } from './db.js';
-import { wpGet, wpPost, wpUpload, getWpConfigSafe, listWpConfigsSafe, hasWpConnection, wpPostType } from './wp-client.js';
-import { slackAuthTest, slackHistory, slackReplies, slackUserInfo, slackListItemInfo, slackListDownloadStart, slackListDownloadGet, slackDownloadJson, getSlackConfigSafe } from './slack-client.js';
-import { encryptSecret } from './secret-store.js';
-import { securityHeaders, originGuard, authMiddleware, csrfMiddleware, createLoginSession, destroyLoginSession, authState } from './security.js';
-import { getVapidPublicKey, savePushSubscription, removePushSubscription, pushSubscriptionCount, sendPushToAll } from './web-push.js';
-import { DEMAND_STOPWORDS, decodeHtmlText, normalizeDemandText, demandTokens, tokenSimilarity } from './services/demand-text.js';
-import { classifyDemandType, inferSeason, scoreScopeCandidates } from './services/demand-classifier.js';
+import { all, one, run, getConfig, setConfig } from '../db.js';
+import { wpGet, wpPost, wpUpload, getWpConfigSafe, listWpConfigsSafe, hasWpConnection, wpPostType } from '../wp-client.js';
+import { slackAuthTest, slackHistory, slackReplies, slackUserInfo, slackListItemInfo, slackListDownloadStart, slackListDownloadGet, slackDownloadJson, getSlackConfigSafe } from '../slack-client.js';
+import { encryptSecret } from '../secret-store.js';
+import { getVapidPublicKey, savePushSubscription, removePushSubscription, pushSubscriptionCount, sendPushToAll } from '../web-push.js';
+import { DEMAND_STOPWORDS, decodeHtmlText, normalizeDemandText, demandTokens, tokenSimilarity } from '../services/demand-text.js';
+import { classifyDemandType, inferSeason, scoreScopeCandidates } from '../services/demand-classifier.js';
 
 
 
-export const app = express();
-if(String(process.env.TRUST_PROXY||'')==='1')app.set('trust proxy',1);
+/**
+ * Rotas de operação: Slack, WordPress, Change Sets e demandas.
+ *
+ * Este arquivo é o que resta do server.js original e está sendo dividido por
+ * domínio. Os caminhos completos foram mantidos nas rotas, em vez de montar o
+ * roteador num prefixo, para que a divisão não mude nenhuma URL.
+ */
+const router = express.Router();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const publicDir = path.resolve(__dirname, '../public');
 const mediaStagingDir = path.resolve(__dirname, '../data/media-staging');
 fs.mkdirSync(mediaStagingDir, { recursive: true });
 const MEDIA_FIELDS = new Set(['imagem_de_capa','imagem-1','imagem-2','imagem-3']);
@@ -28,25 +31,14 @@ function removeFile(file){ try{ if(file && fs.existsSync(file)) fs.unlinkSync(fi
 function attachmentId(v){ const n=Number.parseInt(String(v??'0'),10); return Number.isInteger(n)&&n>0?n:0; }
 function mediaLabel(m){ if(!m)return 'Sem imagem'; return `#${m.id||''} ${m.filename||m.title||''}`.trim(); }
 
-app.disable('x-powered-by');
-app.use(securityHeaders);
-app.use(express.json({ limit: '2mb' }));
-app.use(express.static(publicDir, { extensions: ['html'], etag:true, maxAge: process.env.NODE_ENV==='production'?'1h':0 }));
 
-app.get('/api/health', (_req, res) => res.json({ ok:true, service:'vexa-hub', version:'0.17.0', database:'sqlite/sql.js', security:'enabled', pwa:true, multi_site:true }));
-app.use('/api',originGuard);
-app.post('/api/auth/login',(req,res)=>{const result=createLoginSession(req,res,req.body?.password);if(!result.ok)return res.status(result.status||401).json(result);res.json(result);});
-app.use('/api',authMiddleware);
-app.use('/api',csrfMiddleware);
-app.get('/api/auth/me',(req,res)=>res.json(authState(req)));
-app.post('/api/auth/logout',(req,res)=>{destroyLoginSession(req,res);res.json({ok:true});});
 
-app.get('/api/dashboard', (_req, res) => {
+router.get('/api/dashboard', (_req, res) => {
   const stats = one(`SELECT SUM(CASE WHEN status='new' THEN 1 ELSE 0 END) AS new_demands,
     SUM(CASE WHEN status IN ('confirm_scope','confirm','review','waiting_wp') THEN 1 ELSE 0 END) AS in_review, COUNT(*) AS total_demands FROM demands`) || {};
   res.json({ ...stats, companies:one('SELECT COUNT(*) AS total FROM companies WHERE active=1')?.total||0, destinations:one('SELECT COUNT(*) AS total FROM destinations WHERE active=1')?.total||0 });
 });
-app.get('/api/structure', (_req,res) => res.json({
+router.get('/api/structure', (_req,res) => res.json({
   companies:all('SELECT code,name FROM companies WHERE active=1 ORDER BY name'),
   destinations:all('SELECT code,company_code,name FROM destinations WHERE active=1 ORDER BY name'),
   seasons:all('SELECT destination_code,code,name,enabled FROM seasons ORDER BY destination_code,name')
@@ -66,8 +58,8 @@ function parseSlackChannels(){
   }catch{return [];}
 }
 function slackSettingsSafe(){return {...getSlackConfigSafe(),channels:parseSlackChannels(),last_sync_at:getConfig('slack_last_sync_at','')};}
-app.get('/api/config/slack',(_req,res)=>res.json(slackSettingsSafe()));
-app.post('/api/config/slack',(req,res)=>{
+router.get('/api/config/slack',(_req,res)=>res.json(slackSettingsSafe()));
+router.post('/api/config/slack',(req,res)=>{
   const token=String(req.body?.bot_token||'').trim();
   const targetUserId=String(req.body?.target_user_id||'').trim();
   const lookback=Math.min(30,Math.max(1,Number(req.body?.lookback_days||7)||7));
@@ -89,7 +81,7 @@ app.post('/api/config/slack',(req,res)=>{
   setConfig('slack_channels_json',JSON.stringify(clean));
   res.json({ok:true,...slackSettingsSafe()});
 });
-app.get('/api/slack/health',async(_req,res,next)=>{try{const auth=await slackAuthTest();res.json({ok:true,team:auth.team,user:auth.user,team_id:auth.team_id,user_id:auth.user_id,...slackSettingsSafe()});}catch(e){next(e);}});
+router.get('/api/slack/health',async(_req,res,next)=>{try{const auth=await slackAuthTest();res.json({ok:true,team:auth.team,user:auth.user,team_id:auth.team_id,user_id:auth.user_id,...slackSettingsSafe()});}catch(e){next(e);}});
 
 /**
  * Nome que representa o destinatario das mencoes no Slack.
@@ -841,7 +833,7 @@ async function notifyImportedDemands(items=[]){
     await sendPushToAll({title:`Nova demanda · ${company}`,body:[d.title,dest,season].filter(Boolean).join(' · '),tag:`demand-${d.id}`,data:{url:`/?demand=${d.id}`,demand_id:Number(d.id),company_code:d.company_code||'',destination_code:d.destination_code||'',season_code:d.season_code||''}}).catch(()=>{});
   }
 }
-app.post('/api/slack/sync',async(_req,res,next)=>{try{const result=await syncSlackDemands();await notifyImportedDemands(result.imported);res.json(result);}catch(e){next(e);}});
+router.post('/api/slack/sync',async(_req,res,next)=>{try{const result=await syncSlackDemands();await notifyImportedDemands(result.imported);res.json(result);}catch(e){next(e);}});
 
 
 function parseAllowedPostIds(value){
@@ -857,12 +849,12 @@ function hostFromUrl(value){
 function requestCompany(req,fallback=''){
   return String(req.body?.company_code||req.query?.company_code||req.headers['x-vexa-company']||fallback||'').trim();
 }
-app.get('/api/config/wordpress/all',(_req,res)=>res.json({items:listWpConfigsSafe()}));
-app.get('/api/config/wordpress',(req,res)=>{
+router.get('/api/config/wordpress/all',(_req,res)=>res.json({items:listWpConfigsSafe()}));
+router.get('/api/config/wordpress',(req,res)=>{
   const companyCode=requestCompany(req,'');
   res.json(getWpConfigSafe(companyCode));
 });
-app.post('/api/config/wordpress',(req,res)=>{
+router.post('/api/config/wordpress',(req,res)=>{
   const baseUrl=String(req.body?.base_url||'').trim().replace(/\/$/,'');
   const key=String(req.body?.gateway_key||'').trim();
   const postType=String(req.body?.post_type||'tours').trim();
@@ -893,10 +885,10 @@ app.post('/api/config/wordpress',(req,res)=>{
   res.json({ok:true,...getWpConfigSafe(companyCode)});
 });
 
-app.get('/api/wordpress/health',async(req,res,next)=>{try{res.json(await wpGet('/health',requestCompany(req)));}catch(e){next(e);}});
-app.get('/api/wordpress/schema',async(req,res,next)=>{try{const company=requestCompany(req);const pt=String(req.query.post_type||wpPostType(company)||'tours');res.json(await wpGet(`/schema?post_type=${encodeURIComponent(pt)}`,company));}catch(e){next(e);}});
-app.get('/api/wordpress/tours',async(req,res,next)=>{try{const company=requestCompany(req);const pt=String(req.query.post_type||wpPostType(company)||'tours');const search=String(req.query.search||'');const qs=new URLSearchParams({post_type:pt});if(search)qs.set('search',search);res.json(await wpGet(`/tours?${qs}`,company));}catch(e){next(e);}});
-app.get('/api/wordpress/tour/:id',async(req,res,next)=>{try{res.json(await wpGet(`/tour/${encodeURIComponent(req.params.id)}`,requestCompany(req)));}catch(e){next(e);}});
+router.get('/api/wordpress/health',async(req,res,next)=>{try{res.json(await wpGet('/health',requestCompany(req)));}catch(e){next(e);}});
+router.get('/api/wordpress/schema',async(req,res,next)=>{try{const company=requestCompany(req);const pt=String(req.query.post_type||wpPostType(company)||'tours');res.json(await wpGet(`/schema?post_type=${encodeURIComponent(pt)}`,company));}catch(e){next(e);}});
+router.get('/api/wordpress/tours',async(req,res,next)=>{try{const company=requestCompany(req);const pt=String(req.query.post_type||wpPostType(company)||'tours');const search=String(req.query.search||'');const qs=new URLSearchParams({post_type:pt});if(search)qs.set('search',search);res.json(await wpGet(`/tours?${qs}`,company));}catch(e){next(e);}});
+router.get('/api/wordpress/tour/:id',async(req,res,next)=>{try{res.json(await wpGet(`/tour/${encodeURIComponent(req.params.id)}`,requestCompany(req)));}catch(e){next(e);}});
 
 function scalar(v){ return v===null || ['string','number','boolean'].includes(typeof v); }
 function parseJson(text,fallback={}){try{return JSON.parse(text||'');}catch{return fallback;}}
@@ -1130,7 +1122,7 @@ function creationSummary(payload){
 }
 
 
-app.post('/api/wordpress/tour-creation/preview', async (req,res,next)=>{
+router.post('/api/wordpress/tour-creation/preview', async (req,res,next)=>{
   try{
     const companyCode=requestCompany(req);
     const postType=String(req.body?.post_type||wpPostType(companyCode)||'tours').trim();
@@ -1157,7 +1149,7 @@ app.post('/api/wordpress/tour-creation/preview', async (req,res,next)=>{
   }catch(e){next(e);}
 });
 
-app.post('/api/wordpress/tour-creation/:id/apply', async (req,res,next)=>{
+router.post('/api/wordpress/tour-creation/:id/apply', async (req,res,next)=>{
   const creationId=Number(req.params.id);
   try{
     const row=one('SELECT * FROM tour_creations WHERE id=?',[creationId]);
@@ -1189,7 +1181,7 @@ app.post('/api/wordpress/tour-creation/:id/apply', async (req,res,next)=>{
   }
 });
 
-app.post('/api/wordpress/tour-creation/:id/rollback', async (req,res,next)=>{
+router.post('/api/wordpress/tour-creation/:id/rollback', async (req,res,next)=>{
   try{
     const creationId=Number(req.params.id),row=one('SELECT * FROM tour_creations WHERE id=?',[creationId]);
     if(!row) return res.status(404).json({ok:false,message:'Criação não encontrada.'});
@@ -1201,7 +1193,7 @@ app.post('/api/wordpress/tour-creation/:id/rollback', async (req,res,next)=>{
     res.json({ok:true,creation_id:creationId,status:'rolled_back',post_id:postId,gateway});
   }catch(e){next(e);}
 });
-app.get('/api/wordpress/tour-creations',(req,res)=>{const company=requestCompany(req);const rows=company?all('SELECT id,company_code,destination_code,season_code,post_type,title,slug,status,created_post_id,error_text,created_at,applied_at,rolled_back_at FROM tour_creations WHERE company_code=? ORDER BY id DESC LIMIT 30',[company]):all('SELECT id,company_code,destination_code,season_code,post_type,title,slug,status,created_post_id,error_text,created_at,applied_at,rolled_back_at FROM tour_creations ORDER BY id DESC LIMIT 30');res.json({items:rows});});
+router.get('/api/wordpress/tour-creations',(req,res)=>{const company=requestCompany(req);const rows=company?all('SELECT id,company_code,destination_code,season_code,post_type,title,slug,status,created_post_id,error_text,created_at,applied_at,rolled_back_at FROM tour_creations WHERE company_code=? ORDER BY id DESC LIMIT 30',[company]):all('SELECT id,company_code,destination_code,season_code,post_type,title,slug,status,created_post_id,error_text,created_at,applied_at,rolled_back_at FROM tour_creations ORDER BY id DESC LIMIT 30');res.json({items:rows});});
 
 function manualChangeSetPayload(row){
   if(!row)return null;
@@ -1230,7 +1222,7 @@ function manualChangeSetPayload(row){
     season_code:row.season_code||null
   };
 }
-app.get('/api/wordpress/tour/:id/changeset/active',(req,res)=>{
+router.get('/api/wordpress/tour/:id/changeset/active',(req,res)=>{
   const postId=Number(req.params.id),company=requestCompany(req);
   if(!Number.isInteger(postId)||postId<1)return res.status(400).json({ok:false,message:'Tour inválido.'});
   if(!company)return res.status(400).json({ok:false,message:'Selecione a empresa deste WordPress.'});
@@ -1239,7 +1231,7 @@ app.get('/api/wordpress/tour/:id/changeset/active',(req,res)=>{
   if(row && !['preview','review2'].includes(String(row.status))) row=null;
   res.json({ok:true,changeset:manualChangeSetPayload(row)});
 });
-app.get('/api/wordpress/changeset/:id',(req,res)=>{
+router.get('/api/wordpress/changeset/:id',(req,res)=>{
   const csId=Number(req.params.id);
   let row=one('SELECT * FROM change_sets WHERE id=?',[csId]);
   if(!row)return res.status(404).json({ok:false,message:'Change Set não encontrado.'});
@@ -1247,7 +1239,7 @@ app.get('/api/wordpress/changeset/:id',(req,res)=>{
   res.json({ok:true,changeset:manualChangeSetPayload(row)});
 });
 
-app.post('/api/wordpress/tour/:id/changeset/preview', async (req,res,next)=>{
+router.post('/api/wordpress/tour/:id/changeset/preview', async (req,res,next)=>{
   try{
     const id=Number(req.params.id); const changes=req.body?.changes; const company=requestCompany(req);
     if(!Number.isInteger(id)||id<1) return res.status(400).json({ok:false,message:'Tour inválido.'});
@@ -1280,7 +1272,7 @@ app.post('/api/wordpress/tour/:id/changeset/preview', async (req,res,next)=>{
 });
 
 
-app.post('/api/wordpress/changeset/:id/preview/merge', async (req,res,next)=>{
+router.post('/api/wordpress/changeset/:id/preview/merge', async (req,res,next)=>{
   try{
     const csId=Number(req.params.id),row=one('SELECT * FROM change_sets WHERE id=?',[csId]);
     if(!row) return res.status(404).json({ok:false,message:'Change Set não encontrado.'});
@@ -1304,7 +1296,7 @@ app.post('/api/wordpress/changeset/:id/preview/merge', async (req,res,next)=>{
   }catch(e){next(e);}
 });
 
-app.post('/api/wordpress/changeset/:id/preview/remove-field', async (req,res,next)=>{
+router.post('/api/wordpress/changeset/:id/preview/remove-field', async (req,res,next)=>{
   try{
     const csId=Number(req.params.id),row=one('SELECT * FROM change_sets WHERE id=?',[csId]);
     if(!row) return res.status(404).json({ok:false,message:'Change Set não encontrado.'});
@@ -1323,7 +1315,7 @@ app.post('/api/wordpress/changeset/:id/preview/remove-field', async (req,res,nex
   }catch(e){next(e);}
 });
 
-app.post('/api/wordpress/tour/:id/taxonomy-changeset/preview', async (req,res,next)=>{
+router.post('/api/wordpress/tour/:id/taxonomy-changeset/preview', async (req,res,next)=>{
   try{
     const id=Number(req.params.id),company=requestCompany(req);
     const taxonomy=String(req.body?.taxonomy||'').trim();
@@ -1340,7 +1332,7 @@ app.post('/api/wordpress/tour/:id/taxonomy-changeset/preview', async (req,res,ne
   }catch(e){next(e);}
 });
 
-app.post('/api/wordpress/tour/:id/media-changeset/preview', express.raw({type:['image/jpeg','image/png','image/webp'],limit:'12mb'}), async (req,res,next)=>{
+router.post('/api/wordpress/tour/:id/media-changeset/preview', express.raw({type:['image/jpeg','image/png','image/webp'],limit:'12mb'}), async (req,res,next)=>{
   let uploaded='';
   try{
     const id=Number(req.params.id), company=requestCompany(req), field=String(req.query?.field||'').trim(), filename=path.basename(String(req.query?.filename||'imagem'));
@@ -1362,7 +1354,7 @@ app.post('/api/wordpress/tour/:id/media-changeset/preview', express.raw({type:['
   }catch(e){ removeFile(uploaded); next(e); }
 });
 
-app.post('/api/wordpress/changeset/:id/review-1',(req,res)=>{
+router.post('/api/wordpress/changeset/:id/review-1',(req,res)=>{
   const csId=Number(req.params.id),row=one('SELECT * FROM change_sets WHERE id=?',[csId]);
   if(!row) return res.status(404).json({ok:false,message:'Change Set não encontrado.'});
   if(!row.demand_id) return res.status(409).json({ok:false,message:'A dupla revisão é usada nas alterações originadas de demandas.'});
@@ -1393,7 +1385,7 @@ app.post('/api/wordpress/changeset/:id/review-1',(req,res)=>{
   const fresh=one('SELECT * FROM change_sets WHERE id=?',[csId]);
   res.json({ok:true,changeset_id:csId,status:fresh.status,review1_at:fresh.review1_at,review2_at:fresh.review2_at,demand_id:row.demand_id,changes:normalizePersistedChangeMap(parseJson(fresh.changes_json,{})),proposed:normalizePersistedChangeMap(parseJson(fresh.proposed_json,{})),edits:parseJson(fresh.edit_json,{}),format_memory_learned:learned,targets:demandTargets(row.demand_id)});
 });
-app.post('/api/wordpress/changeset/:id/review-2', async (req,res,next)=>{
+router.post('/api/wordpress/changeset/:id/review-2', async (req,res,next)=>{
   const csId=Number(req.params.id); const row=one('SELECT * FROM change_sets WHERE id=?',[csId]);
   if(!row) return res.status(404).json({ok:false,message:'Change Set não encontrado.'});
   if(!row.demand_id) return res.status(409).json({ok:false,message:'A Revisão 2 desta rota é usada nas alterações originadas de demandas.'});
@@ -1415,7 +1407,7 @@ app.post('/api/wordpress/changeset/:id/review-2', async (req,res,next)=>{
   }catch(e){next(e);}
 });
 
-app.post('/api/wordpress/changeset/:id/apply', async (req,res,next)=>{
+router.post('/api/wordpress/changeset/:id/apply', async (req,res,next)=>{
   const csId=Number(req.params.id);
   try{
     const row=one('SELECT * FROM change_sets WHERE id=?',[csId]);
@@ -1497,7 +1489,7 @@ app.post('/api/wordpress/changeset/:id/apply', async (req,res,next)=>{
   }
 });
 
-app.post('/api/wordpress/changeset/:id/final-ack', async (req,res,next)=>{
+router.post('/api/wordpress/changeset/:id/final-ack', async (req,res,next)=>{
   const csId=Number(req.params.id),row=one('SELECT * FROM change_sets WHERE id=?',[csId]);
   if(!row) return res.status(404).json({ok:false,message:'Change Set não encontrado.'});
   if(req.body?.verification_ack!==true) return res.status(400).json({ok:false,message:'Confirme que você conferiu o valor relido do WordPress antes de autorizar o purge.'});
@@ -1516,7 +1508,7 @@ app.post('/api/wordpress/changeset/:id/final-ack', async (req,res,next)=>{
   }catch(e){next(e);}
 });
 
-app.post('/api/wordpress/changeset/:id/rollback', async (req,res,next)=>{
+router.post('/api/wordpress/changeset/:id/rollback', async (req,res,next)=>{
   try{
     const csId=Number(req.params.id); const row=one('SELECT * FROM change_sets WHERE id=?',[csId]);
     if(!row) return res.status(404).json({ok:false,message:'Change Set não encontrado.'});
@@ -1557,7 +1549,7 @@ app.post('/api/wordpress/changeset/:id/rollback', async (req,res,next)=>{
     res.json({ok:true,changeset_id:csId,status:'rolled_back',gateway,verification,demand_id:row.demand_id||null,demand_status:demandStatus,targets:row.demand_id?demandTargets(row.demand_id):[]});
   }catch(e){next(e);}
 });
-app.get('/api/wordpress/changesets',(req,res)=>{const company=requestCompany(req);const base='SELECT id,company_code,destination_code,season_code,post_id,post_type,post_title,status,changes_json,before_json,proposed_json,source_json,edit_json,after_json,error_text,created_at,review1_at,review2_at,applied_at,rolled_back_at,demand_id FROM change_sets';const items=company?all(base+' WHERE company_code=? ORDER BY id DESC LIMIT 50',[company]):all(base+' ORDER BY id DESC LIMIT 50');res.json({items});});
+router.get('/api/wordpress/changesets',(req,res)=>{const company=requestCompany(req);const base='SELECT id,company_code,destination_code,season_code,post_id,post_type,post_title,status,changes_json,before_json,proposed_json,source_json,edit_json,after_json,error_text,created_at,review1_at,review2_at,applied_at,rolled_back_at,demand_id FROM change_sets';const items=company?all(base+' WHERE company_code=? ORDER BY id DESC LIMIT 50',[company]):all(base+' ORDER BY id DESC LIMIT 50');res.json({items});});
 
 
 function normalizeFormatInput(value){
@@ -2015,32 +2007,32 @@ function validateDemandChanges(changes){
   return null;
 }
 
-app.get('/api/demands',(req,res)=>{
+router.get('/api/demands',(req,res)=>{
   const status=String(req.query.status||'');
   const sql=status?'SELECT * FROM demands WHERE status=? ORDER BY id DESC':'SELECT * FROM demands ORDER BY id DESC';
   const items=status?all(sql,[status]):all(sql);
   res.json({items:items.map(x=>{const targets=demandTargets(x.id);return {...x,analysis:parseJson(x.analysis_json,null),proposal:parseJson(x.proposal_json,null),targets,target_count:targets.length,target_titles:targets.map(t=>t.post_title)};})});
 });
-app.get('/api/demands/:id',(req,res)=>{
+router.get('/api/demands/:id',(req,res)=>{
   const row=one('SELECT * FROM demands WHERE id=?',[Number(req.params.id)]); if(!row)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});
   const slackMessages=row.source==='slack'?all(`SELECT channel_id,root_ts,message_ts,user_id,requester,text,is_root,mentioned_target,created_at FROM slack_demand_message_links WHERE demand_id=? ORDER BY CAST(message_ts AS REAL),id`,[row.id]):[];
   const targets=demandTargets(row.id);
   res.json({...row,analysis:parseJson(row.analysis_json,null),proposal:parseJson(row.proposal_json,null),targets,target_count:targets.length,target_titles:targets.map(t=>t.post_title),slack_messages:slackMessages,slack_list:parseJson(row.source_list_json,null),slack_companies:parseJson(row.source_companies_json,[])});
 });
-app.post('/api/demands/:id/seen',(req,res)=>{
+router.post('/api/demands/:id/seen',(req,res)=>{
   const id=Number(req.params.id),row=one('SELECT id FROM demands WHERE id=?',[id]);
   if(!row) return res.status(404).json({ok:false,message:'Demanda não encontrada.'});
   run('UPDATE demands SET seen_at=COALESCE(seen_at,CURRENT_TIMESTAMP) WHERE id=?',[id]);
   res.json({ok:true,id});
 });
-app.post('/api/demands',(req,res)=>{
+router.post('/api/demands',(req,res)=>{
   const title=String(req.body?.title||'').trim(),body=String(req.body?.body||'').trim();
   if(!title||!body)return res.status(400).json({ok:false,message:'Título e conteúdo são obrigatórios.'});
   const type=['portfolio_update','new_tour'].includes(String(req.body?.type))?String(req.body.type):'portfolio_update';
   const id=run(`INSERT INTO demands(company_code,destination_code,season_code,source,requester,title,body,type,status,updated_at) VALUES (?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`,[req.body?.company_code||null,req.body?.destination_code||null,req.body?.season_code||null,'manual',req.body?.requester||operatorMention(),title,body,type,'new']);
   res.status(201).json({ok:true,id});
 });
-app.post('/api/demands/:id/analyze',async(req,res,next)=>{try{
+router.post('/api/demands/:id/analyze',async(req,res,next)=>{try{
   const id=Number(req.params.id),demand=one('SELECT * FROM demands WHERE id=?',[id]); if(!demand)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});
   const analysis=await analyzeDemandRecord(demand);
   const selected=demandTargets(id);
@@ -2048,7 +2040,7 @@ app.post('/api/demands/:id/analyze',async(req,res,next)=>{try{
   run('UPDATE demands SET status=?,analysis_json=?,analyzed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?',[status,JSON.stringify(analysis),id]);
   res.json({ok:true,id,status,analysis,targets:selected});
 }catch(e){next(e);}});
-app.post('/api/demands/:id/scope',async(req,res,next)=>{try{
+router.post('/api/demands/:id/scope',async(req,res,next)=>{try{
   const id=Number(req.params.id),destinationCode=String(req.body?.destination_code||'').trim();
   const demand=one('SELECT * FROM demands WHERE id=?',[id]); if(!demand)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});
   const dest=one('SELECT d.code,d.name,d.company_code,c.name AS company_name FROM destinations d JOIN companies c ON c.code=d.company_code WHERE d.code=? AND d.active=1',[destinationCode]);
@@ -2064,7 +2056,7 @@ app.post('/api/demands/:id/scope',async(req,res,next)=>{try{
   res.json({ok:true,id,status,scope:{destination_code:dest.code,destination_name:dest.name,company_code:dest.company_code,company_name:dest.company_name},analysis,memory});
 }catch(e){next(e);}});
 
-app.post('/api/demands/:id/targets',async(req,res,next)=>{try{
+router.post('/api/demands/:id/targets',async(req,res,next)=>{try{
   const id=Number(req.params.id),demand=one('SELECT * FROM demands WHERE id=?',[id]); if(!demand)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});
   const raw=Array.isArray(req.body?.post_ids)?req.body.post_ids:[];
   const ids=[...new Set(raw.map(Number).filter(x=>Number.isInteger(x)&&x>0))];
@@ -2075,7 +2067,7 @@ app.post('/api/demands/:id/targets',async(req,res,next)=>{try{
   const prepared=ids.length?await prepareDemandTargets(demand,result.targets,result.tours,analysis):{targets:result.targets,results:[]};
   res.json({ok:true,id,status:ids.length?'review':result.status,targets:prepared.targets,preparation:prepared.results,analysis});
 }catch(e){next(e);}});
-app.post('/api/demands/:id/target',async(req,res,next)=>{try{
+router.post('/api/demands/:id/target',async(req,res,next)=>{try{
   const id=Number(req.params.id),postId=Number(req.body?.post_id); if(!Number.isInteger(postId)||postId<1)return res.status(400).json({ok:false,message:'Selecione um tour válido.'});
   const demand=one('SELECT * FROM demands WHERE id=?',[id]); if(!demand)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});
   const ids=[...new Set([...demandTargets(id).map(x=>Number(x.post_id)),postId])];
@@ -2083,7 +2075,7 @@ app.post('/api/demands/:id/target',async(req,res,next)=>{try{
   const target=result.targets.find(x=>Number(x.post_id)===postId); const tour=result.tours.find(x=>Number(x.id)===postId);
   res.json({ok:true,id,target:{id:postId,title:target?.post_title||decodeHtmlText(tour?.title||''),slug:tour?.slug||''},tour,targets:result.targets});
 }catch(e){next(e);}});
-app.post('/api/demands/:id/target/:postId/prepare',async(req,res,next)=>{try{
+router.post('/api/demands/:id/target/:postId/prepare',async(req,res,next)=>{try{
   const id=Number(req.params.id),postId=Number(req.params.postId),demand=one('SELECT * FROM demands WHERE id=?',[id]);
   if(!demand)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});
   if(!Number.isInteger(postId)||postId<1)return res.status(400).json({ok:false,message:'Tour inválido.'});
@@ -2093,7 +2085,7 @@ app.post('/api/demands/:id/target/:postId/prepare',async(req,res,next)=>{try{
   res.json({ok:true,id,post_id:postId,...result,targets:demandTargets(id),analysis});
 }catch(e){next(e);}});
 
-app.post('/api/demands/:id/proposal/preview',async(req,res,next)=>{try{
+router.post('/api/demands/:id/proposal/preview',async(req,res,next)=>{try{
   const demandId=Number(req.params.id),demand=one('SELECT * FROM demands WHERE id=?',[demandId]); if(!demand)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});
   const postId=Number(req.body?.post_id||demand.target_post_id),changes=req.body?.changes;
   if(!Number.isInteger(postId)||postId<1)return res.status(400).json({ok:false,message:'Confirme ao menos um tour antes de criar a prévia.'});
@@ -2108,35 +2100,32 @@ app.post('/api/demands/:id/proposal/preview',async(req,res,next)=>{try{
   run('UPDATE demands SET target_post_id=?,target_post_title=?,proposal_json=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',[postId,tour.title,JSON.stringify({changes,changeset_id:csId,post_id:postId}),'review',demandId]);
   res.status(201).json({ok:true,demand_id:demandId,changeset_id:csId,post:{id:postId,title:decodeHtmlText(tour.title),post_type:tour.post_type},before,changes,proposed:changes,sources,edits:{},status:'preview',review1_at:null,review2_at:null,targets:demandTargets(demandId)});
 }catch(e){next(e);}});
-app.post('/api/demands/:id/reopen',(req,res)=>{const id=Number(req.params.id),d=one('SELECT id FROM demands WHERE id=?',[id]);if(!d)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});run('UPDATE demands SET status=?,resolved_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?',['review',id]);res.json({ok:true,id,status:'review'});});
-app.get('/api/push/status',(req,res)=>res.json({ok:true,configured:true,public_key:getVapidPublicKey(),subscriptions:pushSubscriptionCount(req.auth?.user_id||'admin')}));
-app.post('/api/push/subscribe',(req,res)=>{
+router.post('/api/demands/:id/reopen',(req,res)=>{const id=Number(req.params.id),d=one('SELECT id FROM demands WHERE id=?',[id]);if(!d)return res.status(404).json({ok:false,message:'Demanda não encontrada.'});run('UPDATE demands SET status=?,resolved_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?',['review',id]);res.json({ok:true,id,status:'review'});});
+router.get('/api/push/status',(req,res)=>res.json({ok:true,configured:true,public_key:getVapidPublicKey(),subscriptions:pushSubscriptionCount(req.auth?.user_id||'admin')}));
+router.post('/api/push/subscribe',(req,res)=>{
   try{const result=savePushSubscription(req.auth?.user_id||'admin',req.body?.subscription,req.body?.device_label||req.headers['user-agent']||'');res.json({...result,subscriptions:pushSubscriptionCount(req.auth?.user_id||'admin')});}
   catch(e){res.status(400).json({ok:false,message:e.message});}
 });
-app.post('/api/push/unsubscribe',(req,res)=>{const endpoint=String(req.body?.endpoint||'');if(!endpoint)return res.status(400).json({ok:false,message:'Endpoint Push ausente.'});res.json({...removePushSubscription(endpoint),subscriptions:pushSubscriptionCount(req.auth?.user_id||'admin')});});
-app.post('/api/push/test',async(req,res,next)=>{try{const results=await sendPushToAll({title:'VEXA HUB',body:'Notificações ativadas neste aparelho.',tag:'vexa-push-test',data:{url:'/'}},req.auth?.user_id||'admin');res.json({ok:true,results});}catch(e){next(e);}});
+router.post('/api/push/unsubscribe',(req,res)=>{const endpoint=String(req.body?.endpoint||'');if(!endpoint)return res.status(400).json({ok:false,message:'Endpoint Push ausente.'});res.json({...removePushSubscription(endpoint),subscriptions:pushSubscriptionCount(req.auth?.user_id||'admin')});});
+router.post('/api/push/test',async(req,res,next)=>{try{const results=await sendPushToAll({title:'VEXA HUB',body:'Notificações ativadas neste aparelho.',tag:'vexa-push-test',data:{url:'/'}},req.auth?.user_id||'admin');res.json({ok:true,results});}catch(e){next(e);}});
 
-app.get('/api/memory/scopes',(_req,res)=>res.json({items:all(`SELECT s.*,d.name AS destination_name,c.name AS company_name FROM scope_match_memory s LEFT JOIN destinations d ON d.code=s.destination_code LEFT JOIN companies c ON c.code=s.company_code ORDER BY s.confirmations DESC,s.last_confirmed_at DESC LIMIT 300`)}));
-app.delete('/api/memory/scopes/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM scope_match_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória de operação não encontrada.'});run('DELETE FROM scope_match_memory WHERE id=?',[id]);res.json({ok:true,id});});
-app.get('/api/memory/tours',(req,res)=>{
+router.get('/api/memory/scopes',(_req,res)=>res.json({items:all(`SELECT s.*,d.name AS destination_name,c.name AS company_name FROM scope_match_memory s LEFT JOIN destinations d ON d.code=s.destination_code LEFT JOIN companies c ON c.code=s.company_code ORDER BY s.confirmations DESC,s.last_confirmed_at DESC LIMIT 300`)}));
+router.delete('/api/memory/scopes/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM scope_match_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória de operação não encontrada.'});run('DELETE FROM scope_match_memory WHERE id=?',[id]);res.json({ok:true,id});});
+router.get('/api/memory/tours',(req,res)=>{
   const company=String(req.query.company_code||''),destination=String(req.query.destination_code||''); let sql='SELECT * FROM tour_match_memory',params=[],where=[];
   if(company){where.push('company_code=?');params.push(company);} if(destination){where.push('destination_code=?');params.push(destination);} if(where.length)sql+=' WHERE '+where.join(' AND ');
   sql+=' ORDER BY confirmations DESC,last_confirmed_at DESC LIMIT 300'; res.json({items:all(sql,params)});
 });
-app.delete('/api/memory/tours/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM tour_match_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória não encontrada.'});run('DELETE FROM tour_match_memory WHERE id=?',[id]);res.json({ok:true,id});});
-app.get('/api/memory/formats',(req,res)=>{
+router.delete('/api/memory/tours/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM tour_match_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória não encontrada.'});run('DELETE FROM tour_match_memory WHERE id=?',[id]);res.json({ok:true,id});});
+router.get('/api/memory/formats',(req,res)=>{
   const company=String(req.query.company_code||''),destination=String(req.query.destination_code||''); let sql='SELECT * FROM format_memory',params=[],where=[];
   if(company){where.push('company_code=?');params.push(company);} if(destination){where.push('destination_code=?');params.push(destination);} if(where.length)sql+=' WHERE '+where.join(' AND ');
   sql+=' ORDER BY confirmations DESC,last_confirmed_at DESC LIMIT 300'; res.json({items:all(sql,params)});
 });
-app.delete('/api/memory/formats/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM format_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória de formatação não encontrada.'});run('DELETE FROM format_memory WHERE id=?',[id]);res.json({ok:true,id});});
-app.get('/api/audits',(_req,res)=>res.json({items:all('SELECT * FROM audit_runs ORDER BY id DESC')}));
-app.post('/api/audits',(req,res)=>{const url=String(req.body?.portfolio_url||'').trim();if(!/^https?:\/\//i.test(url))return res.status(400).json({ok:false,message:'Informe um link público válido.'});const id=run('INSERT INTO audit_runs(company_code,destination_code,season_code,portfolio_url,status) VALUES (?,?,?,?,?)',[req.body?.company_code||null,req.body?.destination_code||null,req.body?.season_code||null,url,'registered']);res.status(201).json({ok:true,id,status:'registered',note:'O link é registrado para auditoria. A leitura automática do conteúdo externo entra numa fase seguinte.'});});
+router.delete('/api/memory/formats/:id',(req,res)=>{const id=Number(req.params.id);const row=one('SELECT id FROM format_memory WHERE id=?',[id]);if(!row)return res.status(404).json({ok:false,message:'Memória de formatação não encontrada.'});run('DELETE FROM format_memory WHERE id=?',[id]);res.json({ok:true,id});});
+router.get('/api/audits',(_req,res)=>res.json({items:all('SELECT * FROM audit_runs ORDER BY id DESC')}));
+router.post('/api/audits',(req,res)=>{const url=String(req.body?.portfolio_url||'').trim();if(!/^https?:\/\//i.test(url))return res.status(400).json({ok:false,message:'Informe um link público válido.'});const id=run('INSERT INTO audit_runs(company_code,destination_code,season_code,portfolio_url,status) VALUES (?,?,?,?,?)',[req.body?.company_code||null,req.body?.destination_code||null,req.body?.season_code||null,url,'registered']);res.status(201).json({ok:true,id,status:'registered',note:'O link é registrado para auditoria. A leitura automática do conteúdo externo entra numa fase seguinte.'});});
 
-app.use('/api',(_req,res)=>res.status(404).json({ok:false,message:'Endpoint não encontrado.'}));
-app.use((error,_req,res,_next)=>{console.error('[vexa]',error.message);const status=error.status||(error.type==='entity.too.large'?413:500);const message=error.type==='entity.too.large'?'A imagem deve ter no máximo 12 MB.':error.message;res.status(status).json({ok:false,message,details:error.details||undefined});});
-app.get('*',(_req,res)=>res.sendFile(path.join(publicDir,'index.html')));
 
 let backgroundSlackRunning=false;
 async function backgroundSlackTick(){
@@ -2153,6 +2142,8 @@ async function backgroundSlackTick(){
  *
  * @returns {boolean} se a sincronização foi ligada
  */
+export default router;
+
 export function startBackgroundSlackSync(){
   const enabled=process.env.NODE_ENV==='production'||String(process.env.BACKGROUND_SLACK_SYNC||'')==='1';
   if(!enabled) return false;

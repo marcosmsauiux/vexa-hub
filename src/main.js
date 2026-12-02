@@ -5,7 +5,7 @@
  *
  *   1. runtime-env carrega o arquivo de segredos e o .env;
  *   2. bootstrap abre o banco e valida a configuração, falhando se faltar algo;
- *   3. só então o app é importado, porque montar as rotas pressupõe banco
+ *   3. só então o app é construído, porque montar as rotas pressupõe banco
  *      aberto e configuração válida;
  *   4. a sincronização em segundo plano e o listen ficam por último.
  *
@@ -18,7 +18,10 @@ import { bootstrap } from './bootstrap.js';
 
 await bootstrap();
 
-const { app, startBackgroundSlackSync } = await import('./server.js');
+const { createApp } = await import('./app.js');
+const { startBackgroundSlackSync } = await import('./routes/operations.js');
+
+const app = createApp();
 
 startBackgroundSlackSync();
 
