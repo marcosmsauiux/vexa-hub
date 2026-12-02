@@ -13,6 +13,8 @@ jobs:
   test:
     name: Test on Node ${{ matrix.node }}
     runs-on: ubuntu-latest
+    # Um teste que trava deve falhar rápido, não ocupar o runner até o limite.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +34,7 @@ jobs:
   secrets:
     name: No secrets committed
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: Fail if a secret file is tracked

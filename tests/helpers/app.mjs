@@ -60,7 +60,18 @@ export async function startTestApp() {
   return {
     dir,
     baseUrl: `http://127.0.0.1:${server.address().port}`,
-    close: () => new Promise(resolve => server.close(resolve)),
+    /**
+     * Derruba as conexões keep-alive antes de fechar.
+     *
+     * O fetch do Node mantém a conexão aberta para reuso, e server.close()
+     * não derruba conexão viva: ele espera. Sem closeAllConnections o processo
+     * de teste fica pendurado nesses soquetes. No Node 22 e 24 o runner acaba
+     * saindo assim mesmo; no Node 20 ele trava até o timeout da CI.
+     */
+    close: () => new Promise(resolve => {
+      server.closeAllConnections?.();
+      server.close(resolve);
+    }),
   };
 }
 
