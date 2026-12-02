@@ -1,0 +1,21 @@
+node_modules/
+
+# Secrets never belong in the repository. See .env.example and docs/SECURITY.md.
+.env
+.env.local
+secrets.env
+
+# Local database and staged uploads
+data/*.db
+data/*.db-journal
+data/*.sqlite*
+data/media-staging/*
+!data/media-staging/.gitkeep
+
+# Logs, coverage, OS noise
+logs/
+*.log
+npm-debug.log*
+coverage/
+.DS_Store
+Thumbs.db

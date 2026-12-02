@@ -1,0 +1,28 @@
+[Unit]
+Description=VEXA HUB
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vexahub
+Group=vexahub
+WorkingDirectory=/opt/vexa-hub
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/vexa-hub/runtime.env
+ExecStart=/usr/bin/node src/server.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/vexa-hub
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

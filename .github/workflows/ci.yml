@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20', '22', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Syntax check
+        run: npm run check
+      - name: Unit tests
+        run: npm test
+
+  secrets:
+    name: No secrets committed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fail if a secret file is tracked
+        run: |
+          # The application reads its secrets from a file outside the repository
+          # (see docs/SECURITY.md). None of these may ever be committed.
+          if git ls-files --error-unmatch .env secrets.env 2>/dev/null; then
+            echo "::error::A secret file is tracked by git."
+            exit 1
+          fi
+          if git ls-files | grep -E '\.env$|secrets\.env$|\.db$'; then
+            echo "::error::A secret or database file is tracked by git."
+            exit 1
+          fi
+          echo "No secret files tracked."
+      - name: Fail if a credential pattern appears in tracked files
+        run: |
+          # Slack bot tokens, OpenAI keys, PEM blocks and 32-byte hex keys.
+          if git grep -nIE 'xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b[0-9a-f]{64}\b' -- . ; then
+            echo "::error::A credential-shaped string appears in a tracked file."
+            exit 1
+          fi
+          echo "No credential patterns found."
